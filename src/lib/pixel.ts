@@ -134,28 +134,33 @@ export function thumbnailFor(frame: Frame, palette: string[], w: number, h: numb
 }
 
 /** Draw an image into a w×h box, cropped to fill ("cover"), centred. */
-export function drawCover(ctx: CanvasRenderingContext2D, img: HTMLImageElement, w: number, h: number) {
-  const ir = img.naturalWidth / img.naturalHeight, br = w / h;
-  let sw = img.naturalWidth, sh = img.naturalHeight, sx = 0, sy = 0;
-  if (ir > br) { sw = sh * br; sx = (img.naturalWidth - sw) / 2; }
-  else { sh = sw / br; sy = (img.naturalHeight - sh) / 2; }
-  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, w, h);
+/** Where the reference sits on the canvas: offset as a fraction of canvas size, scale relative to "cover". */
+export type RefTransform = { x: number; y: number; scale: number };
+export const REF_IDENTITY: RefTransform = { x: 0, y: 0, scale: 1 };
+
+/** Draw an image covering w×h (centred), then shifted and scaled by the transform. */
+export function drawCover(ctx: CanvasRenderingContext2D, img: HTMLImageElement, w: number, h: number, t: RefTransform = REF_IDENTITY) {
+  const iw = img.naturalWidth, ih = img.naturalHeight;
+  if (!iw || !ih) return;
+  const s = Math.max(w / iw, h / ih) * t.scale;
+  const dw = iw * s, dh = ih * s;
+  ctx.drawImage(img, (w - dw) / 2 + t.x * w, (h - dh) / 2 + t.y * h, dw, dh);
 }
 
 /** Sample the reference image down to the canvas size, as raw RGBA. */
-export function sampleReference(img: HTMLImageElement, w: number, h: number): Uint8ClampedArray {
+export function sampleReference(img: HTMLImageElement, w: number, h: number, t: RefTransform = REF_IDENTITY): Uint8ClampedArray {
   const c = document.createElement("canvas");
   c.width = w; c.height = h;
   const ctx = c.getContext("2d")!;
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "high";
-  drawCover(ctx, img, w, h);
+  drawCover(ctx, img, w, h, t);
   return ctx.getImageData(0, 0, w, h).data;
 }
 
 /** Downsample a reference into a rough block-in using only palette colours. */
-export function blockInFromReference(img: HTMLImageElement, w: number, h: number, palette: string[]): Frame {
-  const data = sampleReference(img, w, h);
+export function blockInFromReference(img: HTMLImageElement, w: number, h: number, palette: string[], t: RefTransform = REF_IDENTITY): Frame {
+  const data = sampleReference(img, w, h, t);
   const pal = palette.map(hexToRgb);
   const out = blankFrame(w, h);
   for (let i = 0; i < w * h; i++) {

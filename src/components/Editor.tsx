@@ -4,7 +4,7 @@ import { PRESETS } from "../lib/presets";
 import { extractPalette, hexToRgb, hueShiftRamp, nearestIndex, rgbToHex } from "../lib/color";
 import {
   blankFrame, blockInFromReference, drawCover, drawFrame, ellipsePoints, findOrphans, floodFill,
-  linePoints, rectPoints, referencePixels, thumbnailFor, usedColors, type Frame, type Point,
+  linePoints, rectPoints, referencePixels, REF_IDENTITY, thumbnailFor, usedColors, type Frame, type Point, type RefTransform,
 } from "../lib/pixel";
 import { exportGif, exportPng, exportSpriteSheet } from "../lib/export";
 import { loadImage, prepareReference } from "../lib/reference";
@@ -12,6 +12,37 @@ import GuidePanel from "./GuidePanel";
 
 type Tool = "pencil" | "eraser" | "fill" | "line" | "rect" | "ellipse" | "picker";
 type Snapshot = { frames: Frame[]; palette: string[] };
+type RefView = "off" | "corner" | "side";
+type RefPrefs = { underlay: boolean; opacity: number; transform: RefTransform; view: RefView };
+
+const REF_DEFAULTS: RefPrefs = { underlay: true, opacity: 0.35, transform: REF_IDENTITY, view: "off" };
+const refPrefsKey = (id: string) => `pixel-hearth:reference:${id}`;
+function loadRefPrefs(id: string): RefPrefs {
+  try {
+    const raw = JSON.parse(localStorage.getItem(refPrefsKey(id)) ?? "null");
+    if (!raw || typeof raw !== "object") return REF_DEFAULTS;
+    const t = raw.transform ?? {};
+    return {
+      underlay: typeof raw.underlay === "boolean" ? raw.underlay : REF_DEFAULTS.underlay,
+      opacity: typeof raw.opacity === "number" ? Math.min(1, Math.max(0.05, raw.opacity)) : REF_DEFAULTS.opacity,
+      transform: {
+        x: Number.isFinite(t.x) ? t.x : 0,
+        y: Number.isFinite(t.y) ? t.y : 0,
+        scale: Number.isFinite(t.scale) ? Math.min(REF_MAX_SCALE, Math.max(REF_MIN_SCALE, t.scale)) : 1,
+      },
+      view: raw.view === "corner" || raw.view === "side" ? raw.view : "off",
+    };
+  } catch {
+    return REF_DEFAULTS;
+  }
+}
+const REF_MIN_SCALE = 0.2;
+const REF_MAX_SCALE = 4;
+const REF_VIEWS: { id: RefView; label: string; title: string }[] = [
+  { id: "off", label: "Hidden", title: "Don’t show the picture next to the canvas" },
+  { id: "corner", label: "Top right", title: "Show the picture in the top-right corner of the canvas area" },
+  { id: "side", label: "Right side", title: "Show the picture in a column to the right of the canvas" },
+];
 
 const TOOLS: { id: Tool; label: string; key: string; icon: string }[] = [
   { id: "pencil", label: "Pencil", key: "B", icon: "✎" },
@@ -72,8 +103,13 @@ function Workspace({ art, onClose }: { art: Artwork; onClose: () => void }) {
   // reference
   const [refImg, setRefImg] = useState<HTMLImageElement | null>(null);
   const [refUrl, setRefUrl] = useState<string | null>(null);
-  const [refUnderlay, setRefUnderlay] = useState(true);
-  const [refOpacity, setRefOpacity] = useState(0.35);
+  const [initialRef] = useState(() => loadRefPrefs(art.id));
+  const [refUnderlay, setRefUnderlay] = useState(initialRef.underlay);
+  const [refOpacity, setRefOpacity] = useState(initialRef.opacity);
+  const [refTransform, setRefTransform] = useState<RefTransform>(initialRef.transform);
+  const [refView, setRefView] = useState<RefView>(initialRef.view);
+  const [refMove, setRefMove] = useState(false);
+  const refDrag = useRef<{ x: number; y: number; start: RefTransform } | null>(null);
   const [refBusy, setRefBusy] = useState(false);
   const [extractCount, setExtractCount] = useState(preset?.colors ?? 16);
 
@@ -101,6 +137,21 @@ function Workspace({ art, onClose }: { art: Artwork; onClose: () => void }) {
     loadImage(refUrl).then(setRefImg).catch(() => setRefImg(null));
   }, [refUrl]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(refPrefsKey(art.id), JSON.stringify({ underlay: refUnderlay, opacity: refOpacity, transform: refTransform, view: refView }));
+    } catch { /* storage full or unavailable: preferences just won't persist */ }
+  }, [art.id, refUnderlay, refOpacity, refTransform, refView]);
+  useEffect(() => { if (!refImg) setRefMove(false); }, [refImg]);
+
+  function scaleReference(factor: number) {
+    setRefTransform((t) => ({ ...t, scale: Math.min(REF_MAX_SCALE, Math.max(REF_MIN_SCALE, t.scale * factor)) }));
+  }
+  function toggleRefMove(on: boolean) {
+    setRefMove(on);
+    if (on) setRefUnderlay(true);
+  }
+
   // ---------- zoom to fit ----------
   const fitZoom = useCallback(() => {
     const el = stageRef.current;
@@ -113,6 +164,8 @@ function Workspace({ art, onClose }: { art: Artwork; onClose: () => void }) {
     window.addEventListener("resize", fitZoom);
     return () => window.removeEventListener("resize", fitZoom);
   }, [fitZoom]);
+  const showSideDock = refView === "side" && !!refUrl;
+  useEffect(() => { fitZoom(); }, [showSideDock, fitZoom]);
 
   // ---------- history ----------
   const pushHistory = useCallback(() => {
@@ -200,7 +253,7 @@ function Workspace({ art, onClose }: { art: Artwork; onClose: () => void }) {
       ctx.save();
       ctx.globalAlpha = refOpacity;
       ctx.imageSmoothingEnabled = true;
-      drawCover(ctx, refImg, c.width, c.height);
+      drawCover(ctx, refImg, c.width, c.height, refTransform);
       ctx.restore();
     }
     if (onion && current > 0) drawFrame(ctx, frames[current - 1], palette, W, H, zoom, 0.28);
@@ -239,12 +292,12 @@ function Workspace({ art, onClose }: { art: Artwork; onClose: () => void }) {
       ctx.lineWidth = Math.max(1, zoom / 8);
       for (const i of orphans) ctx.strokeRect((i % W) * zoom + 1, ((i / W) | 0) * zoom + 1, zoom - 2, zoom - 2);
     }
-    if (hover && !stroke.current) {
+    if (hover && !stroke.current && !refMove) {
       ctx.strokeStyle = "rgba(255,255,255,.75)";
       ctx.lineWidth = 1;
       ctx.strokeRect(hover[0] * zoom + 0.5, hover[1] * zoom + 0.5, zoom - 1, zoom - 1);
     }
-  }, [zoom, refImg, refUnderlay, refOpacity, onion, current, frames, frame, palette, W, H, previewPts, color, grid, mirror, orphans, hover]);
+  }, [zoom, refImg, refUnderlay, refOpacity, refTransform, refMove, onion, current, frames, frame, palette, W, H, previewPts, color, grid, mirror, orphans, hover]);
 
   useEffect(render, [render]);
 
@@ -291,6 +344,12 @@ function Workspace({ art, onClose }: { art: Artwork; onClose: () => void }) {
 
   function onPointerDown(e: React.PointerEvent) {
     if (e.button === 1) return;
+    // Move-reference mode, or Alt+drag at any time, slides the reference picture instead of drawing.
+    if (refImg && (refMove || (e.altKey && refUnderlay)) && e.button === 0) {
+      (e.target as Element).setPointerCapture(e.pointerId);
+      refDrag.current = { x: e.clientX, y: e.clientY, start: refTransform };
+      return;
+    }
     const pt = cellAt(e);
     if (!pt) return;
     (e.target as Element).setPointerCapture(e.pointerId);
@@ -321,6 +380,12 @@ function Workspace({ art, onClose }: { art: Artwork; onClose: () => void }) {
   }
 
   function onPointerMove(e: React.PointerEvent) {
+    const d = refDrag.current;
+    if (d) {
+      const r = canvasRef.current!.getBoundingClientRect();
+      setRefTransform({ ...d.start, x: d.start.x + (e.clientX - d.x) / r.width, y: d.start.y + (e.clientY - d.y) / r.height });
+      return;
+    }
     const pt = cellAt(e);
     setHover(pt);
     const s = stroke.current;
@@ -347,6 +412,7 @@ function Workspace({ art, onClose }: { art: Artwork; onClose: () => void }) {
   }
 
   function onPointerUp() {
+    if (refDrag.current) { refDrag.current = null; return; }
     const s = stroke.current;
     if (!s) return;
     if (previewPts && working.current) {
@@ -425,7 +491,7 @@ function Workspace({ art, onClose }: { art: Artwork; onClose: () => void }) {
     if (!refImg) return;
     if (frame.some((v) => v >= 0) && !confirm("Replace this frame with a rough block-in from your reference? You can undo.")) return;
     pushHistory();
-    commitFrame(blockInFromReference(refImg, W, H, palette));
+    commitFrame(blockInFromReference(refImg, W, H, palette, refTransform));
   }
   function pickFromReference(e: React.MouseEvent<HTMLImageElement>) {
     const img = e.currentTarget;
@@ -487,7 +553,8 @@ function Workspace({ art, onClose }: { art: Artwork; onClose: () => void }) {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const found = TOOLS.find((x) => x.key.toLowerCase() === k);
       if (found) { setTool(found.id); return; }
-      if (k === "m") setMirror((m) => !m);
+      if (k === "v") { if (refImg) toggleRefMove(!refMove); }
+      else if (k === "m") setMirror((m) => !m);
       else if (k === "p") setPixelPerfect((m) => !m);
       else if (k === "#" || k === "h") setGrid((g) => !g);
       else if (k === ",") setCurrent((c) => Math.max(0, c - 1));
@@ -498,7 +565,7 @@ function Workspace({ art, onClose }: { art: Artwork; onClose: () => void }) {
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [undo, redo, save, frames.length]);
+  }, [undo, redo, save, frames.length, refImg, refMove]);
 
   const colorsUsed = useMemo(() => usedColors(frames).size, [frames]);
   const budget = preset?.colors;
@@ -537,17 +604,21 @@ function Workspace({ art, onClose }: { art: Artwork; onClose: () => void }) {
         <Toggle on={grid} set={setGrid} label="Grid (H)" icon="#" />
         <Toggle on={onion} set={setOnion} label="Onion skin" icon="◐" />
         <Toggle on={showOrphans} set={setShowOrphans} label="Highlight stray pixels" icon="!" />
+        {refImg && <Toggle on={refMove} set={toggleRefMove} label="Move reference picture (V) — drag on the canvas" icon="✥" />}
         <hr />
         <div className="current-color" title="Current colour" style={{ background: palette[color] }} />
       </aside>
 
       <main className="stage-wrap">
-        <div className="stage" ref={stageRef} onWheel={(e) => { if (e.ctrlKey || e.metaKey) return; setZoom((z) => Math.max(1, Math.min(64, z + (e.deltaY < 0 ? 1 : -1)))); }}>
+        <div className="stage" ref={stageRef} onWheel={(e) => {
+          if (e.ctrlKey || e.metaKey) return;
+          if (refMove && refImg) { scaleReference(e.deltaY < 0 ? 1.08 : 1 / 1.08); return; }
+          setZoom((z) => Math.max(1, Math.min(64, z + (e.deltaY < 0 ? 1 : -1)))); }}>
         <canvas
           ref={canvasRef}
           width={W * (zoom || 1)}
           height={H * (zoom || 1)}
-          className={`canvas tool-${tool}`}
+          className={`canvas ${refMove ? "moving-ref" : `tool-${tool}`}`}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
@@ -560,8 +631,28 @@ function Workspace({ art, onClose }: { art: Artwork; onClose: () => void }) {
           <button className="chip" onClick={() => setZoom((z) => Math.max(1, z - 1))} aria-label="Zoom out">−</button>
           <button className="chip" onClick={fitZoom}>{zoom}×</button>
           <button className="chip" onClick={() => setZoom((z) => Math.min(64, z + 1))} aria-label="Zoom in">+</button>
-          {hover && <span className="coords">{hover[0]}, {hover[1]}</span>}
+          {hover && !refMove && <span className="coords">{hover[0]}, {hover[1]}</span>}
+          {refMove && <span className="coords">Drag to move the reference · scroll to resize · V to finish</span>}
         </div>
+        {refUrl && (
+          <div className="ref-view-switch" role="group" aria-label="Show reference picture">
+            {REF_VIEWS.map((v) => (
+              <button key={v.id} className={`chip ${refView === v.id ? "on" : ""}`} onClick={() => setRefView(v.id)} title={v.title} aria-pressed={refView === v.id}>
+                {v.id === "off" ? "Ref off" : v.id === "corner" ? "◳ Corner" : "▥ Side"}
+              </button>
+            ))}
+          </div>
+        )}
+        {refUrl && refView === "corner" && (
+          <figure className="ref-float">
+            <img src={refUrl} alt="Your reference" onClick={pickFromReference} title="Click to add this colour to your palette" />
+          </figure>
+        )}
+        {showSideDock && (
+          <aside className="ref-dock" aria-label="Reference picture">
+            <img src={refUrl!} alt="Your reference" onClick={pickFromReference} title="Click to add this colour to your palette" />
+          </aside>
+        )}
       </main>
 
       <aside className="side">
@@ -644,6 +735,26 @@ function Workspace({ art, onClose }: { art: Artwork; onClose: () => void }) {
                   <input type="range" min={0.05} max={1} step={0.05} value={refOpacity} onChange={(e) => setRefOpacity(+e.target.value)} />
                   <span className="mono">{Math.round(refOpacity * 100)}%</span>
                 </label>
+                <div className="row">
+                  <button className={`btn small ${refMove ? "primary" : ""}`} onClick={() => toggleRefMove(!refMove)} aria-pressed={refMove} title="Drag the picture on the canvas to line it up (V)">
+                    ✥ {refMove ? "Done moving" : "Move on canvas"}
+                  </button>
+                  <button className="btn small ghost" onClick={() => setRefTransform(REF_IDENTITY)} disabled={refTransform.x === 0 && refTransform.y === 0 && refTransform.scale === 1}>Reset position</button>
+                </div>
+                <label className="row slider">
+                  <span>Size</span>
+                  <input type="range" min={REF_MIN_SCALE} max={REF_MAX_SCALE} step={0.05} value={refTransform.scale} onChange={(e) => setRefTransform((t) => ({ ...t, scale: +e.target.value }))} />
+                  <span className="mono">{Math.round(refTransform.scale * 100)}%</span>
+                </label>
+                <p className="hint">Tip: hold Alt and drag on the canvas to nudge the picture without switching modes.</p>
+                <div className="row">
+                  <span className="toggle-row">Show beside canvas</span>
+                  <div className="segmented" role="group" aria-label="Show reference beside canvas">
+                    {REF_VIEWS.map((v) => (
+                      <button key={v.id} className={refView === v.id ? "on" : ""} onClick={() => setRefView(v.id)} title={v.title} aria-pressed={refView === v.id}>{v.label}</button>
+                    ))}
+                  </div>
+                </div>
                 <div className="row">
                   <label className="slider">
                     <span>Extract</span>
