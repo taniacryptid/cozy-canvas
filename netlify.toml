@@ -4,3 +4,10 @@
 
 [build.environment]
   NODE_VERSION = "24"
+
+# The admin-only logo studio is part of the SPA; serve the app shell at this one path.
+# (No catch-all, so /api/* keeps reaching the server.)
+[[redirects]]
+  from = "/logo-studio"
+  to = "/index.html"
+  status = 200

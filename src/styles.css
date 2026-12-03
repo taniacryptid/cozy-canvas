@@ -323,3 +323,51 @@ kbd { font-family: var(--font-mono); }
 .bg-checker { background: repeating-conic-gradient(#2a2640 0 25%, #322d4b 0 50%) 0 0 / 8px 8px; }
 .bg-dark { background: #0e0c1a; }
 .bg-light { background: #f4ecd8; }
+
+/* ---------- logo studio (admin) ---------- */
+.logo-studio { max-width: 1200px; }
+.ls-top { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 20px; }
+.ls-badge { padding: 2px 8px; border: 1px dashed var(--gold); color: var(--gold); border-radius: 999px; }
+.ls-who { margin-left: auto; display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.ls-title { font-size: clamp(30px, 4vw, 44px); margin-bottom: 24px; }
+.auth-card { max-width: 420px; background: var(--night-2); border: 2px solid var(--line); border-radius: var(--radius); padding: 24px; box-shadow: var(--pixel-shadow); }
+.auth-card h2 { font-size: 24px; margin-bottom: 6px; }
+.auth-card > p { margin: 0 0 16px; font-size: 14px; }
+
+.ls-layout { display: grid; grid-template-columns: 340px 1fr; gap: 20px; align-items: start; }
+@media (max-width: 820px) { .ls-layout { grid-template-columns: 1fr; } }
+.ls-controls { display: flex; flex-direction: column; gap: 12px; }
+.ls-controls fieldset { margin: 0; background: var(--night-2); border: 2px solid var(--line); border-radius: var(--radius); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+.ls-controls legend { font-family: var(--font-display); color: var(--gold); padding: 0 6px; }
+.ls-controls .field { margin-bottom: 4px; }
+.ls-lbl { font-size: 13px; color: var(--cream-dim); min-width: 64px; }
+.ls-seg { display: inline-flex; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.ls-seg button { background: var(--night); border: 0; border-right: 1px solid var(--line); padding: 4px 10px; font-size: 12px; cursor: pointer; text-transform: capitalize; }
+.ls-seg button:last-child { border-right: 0; }
+.ls-seg button.on { background: var(--ember); color: #1b1020; font-weight: 600; }
+.ls-icons { display: flex; flex-wrap: wrap; gap: 6px; }
+.ls-icons button { width: 44px; height: 44px; display: grid; place-items: center; background: var(--night); border: 2px solid var(--line); border-radius: var(--radius); cursor: pointer; color: var(--gold); font-size: 10px; }
+.ls-icons button.on { border-color: var(--ember); box-shadow: var(--pixel-shadow); }
+.ls-palettes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.ls-palettes button { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0; padding: 0; background: var(--night); border: 2px solid var(--line); border-radius: var(--radius); cursor: pointer; overflow: hidden; }
+.ls-palettes button:hover { border-color: var(--cream-dim); }
+.ls-palettes span { height: 14px; }
+.ls-palettes small { grid-column: 1 / -1; font-size: 11px; padding: 2px 0; color: var(--cream-dim); }
+.ls-colors { display: flex; gap: 8px; flex-wrap: wrap; }
+.ls-color { display: inline-flex; flex-direction: column; align-items: center; gap: 2px; cursor: pointer; }
+.ls-color input { width: 34px; height: 26px; border: 1px solid var(--line); border-radius: 2px; padding: 0; background: none; cursor: pointer; }
+.ls-color small { font-size: 10px; color: var(--cream-dim); }
+
+.ls-stage { position: sticky; top: 16px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.ls-preview {
+  min-height: 280px; max-height: 60vh; overflow: auto; display: grid; place-items: center; padding: 24px;
+  border: 2px solid var(--line); border-radius: var(--radius);
+  background: repeating-conic-gradient(#2a2640 0 25%, #322d4b 0 50%) 0 0 / 16px 16px;
+}
+.ls-preview canvas { display: block; max-width: none; }
+.ls-meta { margin: 0; }
+.chip.on { border-color: var(--ember); color: var(--gold); }
+.ls-export { background: var(--night-2); border: 2px solid var(--line); border-radius: var(--radius); padding: 14px; display: flex; flex-direction: column; gap: 6px; }
+.ls-export .field { margin-bottom: 4px; }
+.ls-history .thumb img { width: 92%; height: auto; max-height: 85%; }
+.logo-studio .shelf { margin-top: 48px; }

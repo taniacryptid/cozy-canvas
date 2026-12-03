@@ -5,6 +5,7 @@
 - **Backend:** one Netlify Server at `netlify/server/index.ts` (Hono app, `config.path = "/api/*"`). All endpoints live here. Don't add a framework or template, because its catch-all function would take requests away from the server.
 - **Data:** Netlify Database (Drizzle, `db/schema.ts` and `db/index.ts`). The `artworks` table stores the palette (a hex array) and frames (an array of flat `number[]`, one palette index per pixel, `-1` = transparent) as jsonb. It also stores a small PNG data URL thumbnail for the gallery.
 - **Files:** reference pictures go in the Netlify Blobs store `references`, keyed by artwork id. The content type is kept in blob metadata.
+- **Logo studio (admin only):** `/logo-studio` (a single rewrite in `netlify.toml`) renders `LogoStudio`. It uses Netlify Identity (`@netlify/identity`), and `/api/admin/*` requires the `admin` role on the server. Logos are stored in the `logos` table as re-renderable `settings` plus a thumbnail. The fonts and renderer are in `src/lib/pixelfont.ts` and `src/lib/logo.ts`.
 - **Ownership:** there are no accounts. The browser generates a random studio key (`localStorage`) and sends it as `x-studio-key`. The server stores only the key's SHA-256 (`studio_hash`) and scopes every query by it. The studio key can be copied to other devices from the gallery.
 
 ## Key directories
