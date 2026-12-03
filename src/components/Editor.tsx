@@ -44,6 +44,51 @@ const REF_VIEWS: { id: RefView; label: string; title: string }[] = [
   { id: "side", label: "Right side", title: "Show the picture in a column to the right of the canvas" },
 ];
 
+type LivePlace = "off" | "float" | "beside" | "timeline";
+type LiveBg = "checker" | "dark" | "light";
+type LivePrefs = { place: LivePlace; scale: number; bg: LiveBg; tile: boolean; x: number; y: number };
+const LIVE_KEY = "pixel-hearth:live-preview";
+const LIVE_DEFAULTS: LivePrefs = { place: "float", scale: 1, bg: "checker", tile: false, x: 12, y: 12 };
+const LIVE_BGS: LiveBg[] = ["checker", "dark", "light"];
+const LIVE_PLACES: { id: LivePlace; label: string; title: string }[] = [
+  { id: "off", label: "Off", title: "Hide the live preview" },
+  { id: "float", label: "⧉ Float", title: "A small window you can drag anywhere over the canvas area" },
+  { id: "beside", label: "◧ Beside", title: "Pinned right next to your artwork" },
+  { id: "timeline", label: "▤ Timeline", title: "Tucked into the timeline, left of the frames" },
+];
+function loadLivePrefs(): LivePrefs {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LIVE_KEY) ?? "null");
+    if (!raw || typeof raw !== "object") return LIVE_DEFAULTS;
+    return {
+      place: LIVE_PLACES.some((p) => p.id === raw.place) ? raw.place : LIVE_DEFAULTS.place,
+      scale: [1, 2, 3, 4].includes(raw.scale) ? raw.scale : 1,
+      bg: LIVE_BGS.includes(raw.bg) ? raw.bg : "checker",
+      tile: raw.tile === true,
+      x: Number.isFinite(raw.x) ? Math.max(0, raw.x) : LIVE_DEFAULTS.x,
+      y: Number.isFinite(raw.y) ? Math.max(0, raw.y) : LIVE_DEFAULTS.y,
+    };
+  } catch {
+    return LIVE_DEFAULTS;
+  }
+}
+/** Largest whole-number zoom that keeps the live preview at most 512 px on its longest side. */
+function liveMaxScale(w: number, h: number, tiles: number) {
+  return Math.max(1, Math.min(4, Math.floor(512 / (Math.max(w, h) * tiles))));
+}
+/** Draw one frame at 1 px per pixel, optionally repeated 3×3 to check how it tiles. */
+function paintLive(c: HTMLCanvasElement, f: Frame, palette: string[], w: number, h: number, tiles: number) {
+  const ctx = c.getContext("2d")!;
+  ctx.imageSmoothingEnabled = false;
+  ctx.clearRect(0, 0, c.width, c.height);
+  drawFrame(ctx, f, palette, w, h, 1);
+  for (let ty = 0; ty < tiles; ty++) {
+    for (let tx = 0; tx < tiles; tx++) {
+      if (tx || ty) ctx.drawImage(c, 0, 0, w, h, tx * w, ty * h, w, h);
+    }
+  }
+}
+
 const TOOLS: { id: Tool; label: string; key: string; icon: string }[] = [
   { id: "pencil", label: "Pencil", key: "B", icon: "✎" },
   { id: "eraser", label: "Eraser", key: "E", icon: "⌫" },
@@ -113,6 +158,15 @@ function Workspace({ art, onClose }: { art: Artwork; onClose: () => void }) {
   const [refBusy, setRefBusy] = useState(false);
   const [extractCount, setExtractCount] = useState(preset?.colors ?? 16);
 
+  // live preview
+  const [live, setLive] = useState<LivePrefs>(loadLivePrefs);
+  const [liveCanvas, setLiveCanvas] = useState<HTMLCanvasElement | null>(null);
+  const liveTiles = live.tile ? 3 : 1;
+  const liveScale = Math.min(live.scale, liveMaxScale(W, H, liveTiles));
+  useEffect(() => {
+    try { localStorage.setItem(LIVE_KEY, JSON.stringify(live)); } catch { /* preferences just won't persist */ }
+  }, [live]);
+
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const working = useRef<Frame | null>(null);
@@ -156,9 +210,11 @@ function Workspace({ art, onClose }: { art: Artwork; onClose: () => void }) {
   const fitZoom = useCallback(() => {
     const el = stageRef.current;
     if (!el) return;
-    const z = Math.floor(Math.min((el.clientWidth - 48) / W, (el.clientHeight - 48) / H));
+    // When the live preview sits beside the artwork, leave room for it.
+    const beside = live.place === "beside" ? Math.max(W * liveTiles * liveScale, 150) + 32 : 0;
+    const z = Math.floor(Math.min((el.clientWidth - 48 - beside) / W, (el.clientHeight - 48) / H));
     setZoom(Math.max(1, Math.min(z, 64)));
-  }, [W, H]);
+  }, [W, H, live.place, liveTiles, liveScale]);
   useEffect(() => {
     fitZoom();
     window.addEventListener("resize", fitZoom);
@@ -260,6 +316,18 @@ function Workspace({ art, onClose }: { art: Artwork; onClose: () => void }) {
     const f = working.current ?? frame;
     drawFrame(ctx, f, palette, W, H, zoom);
 
+    // The live preview mirrors the stroke in progress, including line/shape previews.
+    // While an animation plays, the preview animates on its own instead.
+    if (liveCanvas && !(playing && frames.length > 1)) {
+      let lf = f;
+      if (previewPts) {
+        lf = f.slice();
+        const v = stroke.current?.erase ? -1 : color;
+        for (const [x, y] of previewPts) lf[y * W + x] = v;
+      }
+      paintLive(liveCanvas, lf, palette, W, H, liveTiles);
+    }
+
     if (previewPts) {
       ctx.fillStyle = stroke.current?.erase ? "rgba(255,255,255,.5)" : palette[color];
       for (const [x, y] of previewPts) ctx.fillRect(x * zoom, y * zoom, zoom, zoom);
@@ -297,7 +365,7 @@ function Workspace({ art, onClose }: { art: Artwork; onClose: () => void }) {
       ctx.lineWidth = 1;
       ctx.strokeRect(hover[0] * zoom + 0.5, hover[1] * zoom + 0.5, zoom - 1, zoom - 1);
     }
-  }, [zoom, refImg, refUnderlay, refOpacity, refTransform, refMove, onion, current, frames, frame, palette, W, H, previewPts, color, grid, mirror, orphans, hover]);
+  }, [zoom, refImg, refUnderlay, refOpacity, refTransform, refMove, onion, current, frames, frame, palette, W, H, previewPts, color, grid, mirror, orphans, hover, liveCanvas, liveTiles, playing]);
 
   useEffect(render, [render]);
 
@@ -570,6 +638,13 @@ function Workspace({ art, onClose }: { art: Artwork; onClose: () => void }) {
   const colorsUsed = useMemo(() => usedColors(frames).size, [frames]);
   const budget = preset?.colors;
 
+  const livePreview = (
+    <LivePreview
+      prefs={live} setPrefs={setLive} scale={liveScale} maxScale={liveMaxScale(W, H, liveTiles)}
+      w={W} h={H} onCanvas={setLiveCanvas} frames={frames} palette={palette} fps={fps} playing={playing}
+    />
+  );
+
   return (
     <div className="editor">
       <header className="topbar">
@@ -614,6 +689,7 @@ function Workspace({ art, onClose }: { art: Artwork; onClose: () => void }) {
           if (e.ctrlKey || e.metaKey) return;
           if (refMove && refImg) { scaleReference(e.deltaY < 0 ? 1.08 : 1 / 1.08); return; }
           setZoom((z) => Math.max(1, Math.min(64, z + (e.deltaY < 0 ? 1 : -1)))); }}>
+        <div className="canvas-row">
         <canvas
           ref={canvasRef}
           width={W * (zoom || 1)}
@@ -626,6 +702,8 @@ function Workspace({ art, onClose }: { art: Artwork; onClose: () => void }) {
           onPointerLeave={() => setHover(null)}
           onContextMenu={(e) => e.preventDefault()}
         />
+        {live.place === "beside" && livePreview}
+        </div>
         </div>
         <div className="stage-hud mono">
           <button className="chip" onClick={() => setZoom((z) => Math.max(1, z - 1))} aria-label="Zoom out">−</button>
@@ -633,7 +711,14 @@ function Workspace({ art, onClose }: { art: Artwork; onClose: () => void }) {
           <button className="chip" onClick={() => setZoom((z) => Math.min(64, z + 1))} aria-label="Zoom in">+</button>
           {hover && !refMove && <span className="coords">{hover[0]}, {hover[1]}</span>}
           {refMove && <span className="coords">Drag to move the reference · scroll to resize · V to finish</span>}
+          <span className="hud-label" id="live-place-label">Live preview</span>
+          <span className="hud-group" role="group" aria-labelledby="live-place-label">
+            {LIVE_PLACES.map((p) => (
+              <button key={p.id} className={`chip ${live.place === p.id ? "on" : ""}`} onClick={() => setLive((l) => ({ ...l, place: p.id }))} title={p.title} aria-pressed={live.place === p.id}>{p.label}</button>
+            ))}
+          </span>
         </div>
+        {live.place === "float" && livePreview}
         {refUrl && (
           <div className="ref-view-switch" role="group" aria-label="Show reference picture">
             {REF_VIEWS.map((v) => (
@@ -788,6 +873,8 @@ function Workspace({ art, onClose }: { art: Artwork; onClose: () => void }) {
       </aside>
 
       <footer className="timeline">
+        {live.place === "timeline" && livePreview}
+        <div className="timeline-main">
         <div className="timeline-controls">
           <button className={`btn small ${playing ? "primary" : ""}`} onClick={() => setPlaying((p) => !p)} title="Play / pause (Space)">{playing ? "❚❚" : "▶"}</button>
           <label className="slider mono">
@@ -809,6 +896,7 @@ function Workspace({ art, onClose }: { art: Artwork; onClose: () => void }) {
               <span className="mono">{i + 1}</span>
             </button>
           ))}
+        </div>
         </div>
       </footer>
     </div>
@@ -848,6 +936,75 @@ function Preview({ frames, current, palette, w, h, fps, playing, scale }: { fram
         <FrameThumb frame={frames[idx] ?? frames[0]} palette={palette} w={w} h={h} />
       </div>
       <figcaption className="mono">{scale}×</figcaption>
+    </figure>
+  );
+}
+
+function LivePreview({ prefs, setPrefs, scale, maxScale, w, h, onCanvas, frames, palette, fps, playing }: {
+  prefs: LivePrefs; setPrefs: React.Dispatch<React.SetStateAction<LivePrefs>>; scale: number; maxScale: number;
+  w: number; h: number; onCanvas: (c: HTMLCanvasElement | null) => void;
+  frames: Frame[]; palette: string[]; fps: number; playing: boolean;
+}) {
+  const tiles = prefs.tile ? 3 : 1;
+  const cw = w * tiles, ch = h * tiles;
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const figRef = useRef<HTMLElement>(null);
+  const drag = useRef<{ px: number; py: number; x: number; y: number } | null>(null);
+  const setCanvas = useCallback((el: HTMLCanvasElement | null) => { canvasRef.current = el; onCanvas(el); }, [onCanvas]);
+
+  // While the animation plays, step through the frames here; otherwise the editor draws the live stroke.
+  useEffect(() => {
+    if (!playing || frames.length < 2) return;
+    let i = 0;
+    const step = () => { const c = canvasRef.current; if (c) paintLive(c, frames[i++ % frames.length], palette, w, h, tiles); };
+    step();
+    const t = setInterval(step, 1000 / fps);
+    return () => clearInterval(t);
+  }, [playing, frames, palette, fps, w, h, tiles]);
+
+  const floating = prefs.place === "float";
+  function onDown(e: React.PointerEvent) {
+    if (!floating || e.button !== 0 || (e.target as Element).closest("button")) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    drag.current = { px: e.clientX, py: e.clientY, x: prefs.x, y: prefs.y };
+  }
+  function onMove(e: React.PointerEvent) {
+    const d = drag.current, fig = figRef.current;
+    if (!d || !fig) return;
+    const parent = fig.offsetParent as HTMLElement | null;
+    const maxX = parent ? Math.max(0, parent.clientWidth - fig.offsetWidth) : Infinity;
+    const maxY = parent ? Math.max(0, parent.clientHeight - fig.offsetHeight) : Infinity;
+    const x = Math.min(maxX, Math.max(0, d.x + e.clientX - d.px));
+    const y = Math.min(maxY, Math.max(0, d.y + e.clientY - d.py));
+    setPrefs((p) => ({ ...p, x, y }));
+  }
+  function onUp() { drag.current = null; }
+
+  const nextBg = LIVE_BGS[(LIVE_BGS.indexOf(prefs.bg) + 1) % LIVE_BGS.length];
+  return (
+    <figure
+      ref={figRef}
+      className={`live live-${prefs.place}`}
+      style={floating ? { left: prefs.x, top: prefs.y } : undefined}
+      aria-label="Live preview"
+    >
+      <div className={`live-bar ${floating ? "draggable" : ""}`} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}>
+        <span className="live-name" title={floating ? "Drag to move" : undefined}>{floating && <span aria-hidden>⠿ </span>}{scale === 1 ? "Actual size" : `${scale}×`}</span>
+        <button
+          className="live-btn mono"
+          onClick={() => setPrefs((p) => ({ ...p, scale: scale >= maxScale ? 1 : scale + 1 }))}
+          disabled={maxScale === 1}
+          title="Change preview zoom (whole numbers only, so pixels stay crisp)"
+        >{scale}×</button>
+        <button className="live-btn" onClick={() => setPrefs((p) => ({ ...p, bg: nextBg }))} title={`Backdrop: ${prefs.bg} — click for ${nextBg}`} aria-label={`Backdrop: ${prefs.bg}`}>
+          <span className={`live-bg-dot bg-${prefs.bg}`} aria-hidden />
+        </button>
+        <button className={`live-btn ${prefs.tile ? "on" : ""}`} onClick={() => setPrefs((p) => ({ ...p, tile: !p.tile }))} aria-pressed={prefs.tile} title="Repeat 3×3 to check how it tiles">⊞</button>
+        <button className="live-btn" onClick={() => setPrefs((p) => ({ ...p, place: "off" }))} title="Hide live preview" aria-label="Hide live preview">×</button>
+      </div>
+      <div className={`live-box bg-${prefs.bg}`} style={{ width: cw * scale, height: ch * scale }}>
+        <canvas ref={setCanvas} width={cw} height={ch} />
+      </div>
     </figure>
   );
 }
