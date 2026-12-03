@@ -28,3 +28,24 @@ export const artworks = pgTable(
   },
   (t) => [index("artworks_studio_idx").on(t.studioHash, t.updatedAt)],
 );
+
+/**
+ * A pixel-art text logo made in the admin-only logo studio. `settings` holds
+ * everything needed to re-render it (text, font options, colours, effects),
+ * so downloads can be re-exported at any scale.
+ */
+export const logos = pgTable(
+  "logos",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    /** Netlify Identity user id of the admin who saved it */
+    createdBy: text("created_by").notNull(),
+    createdByEmail: text("created_by_email"),
+    name: text().notNull(),
+    settings: jsonb().$type<Record<string, unknown>>().notNull(),
+    /** Small PNG data URL used for the history list */
+    thumbnail: text(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => [index("logos_created_idx").on(t.createdAt)],
+);

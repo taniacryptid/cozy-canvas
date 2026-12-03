@@ -4,8 +4,9 @@ import { createHash } from "node:crypto";
 import { and, desc, eq } from "drizzle-orm";
 import { getStore } from "@netlify/blobs";
 import type { Config } from "@netlify/server";
+import { getUser } from "@netlify/identity";
 import { db } from "../../db/index.js";
-import { artworks } from "../../db/schema.js";
+import { artworks, logos } from "../../db/schema.js";
 
 const MAX_SIDE = 128;
 const MAX_FRAMES = 48;
@@ -153,6 +154,71 @@ app.delete("/artworks/:id/reference", async (c) => {
   await db.update(artworks).set({ hasReference: 0 }).where(eq(artworks.id, row.id));
   return c.json({ ok: true });
 });
+
+/* ---------- admin-only logo studio ---------- */
+
+const MAX_LOGOS = 500;
+const MAX_LOGO_SETTINGS_CHARS = 20_000;
+
+type Admin = { id: string; email: string | null };
+
+/** Only Netlify Identity users with the `admin` role may use the logo studio. */
+async function requireAdmin(): Promise<Admin | null> {
+  const user = await getUser();
+  if (!user) return null;
+  const roles = new Set([...(user.roles ?? []), ...(((user.appMetadata?.roles as string[] | undefined) ?? []))]);
+  return roles.has("admin") ? { id: user.id, email: user.email ?? null } : null;
+}
+
+const adminApp = new Hono<{ Variables: { admin: Admin } }>();
+
+adminApp.use("*", async (c, next) => {
+  c.header("cache-control", "private, no-store");
+  const admin = await requireAdmin();
+  if (!admin) return c.json({ error: "Admins only" }, 403);
+  c.set("admin", admin);
+  await next();
+});
+
+adminApp.get("/me", (c) => c.json(c.get("admin")));
+
+adminApp.get("/logos", async (c) => {
+  const rows = await db
+    .select({ id: logos.id, name: logos.name, settings: logos.settings, thumbnail: logos.thumbnail, createdByEmail: logos.createdByEmail, createdAt: logos.createdAt })
+    .from(logos)
+    .orderBy(desc(logos.createdAt))
+    .limit(MAX_LOGOS);
+  return c.json(rows);
+});
+
+adminApp.post("/logos", async (c) => {
+  const admin = c.get("admin");
+  const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!body || typeof body !== "object") return c.json({ error: "Invalid body" }, 400);
+  const settings = body.settings;
+  if (!settings || typeof settings !== "object" || Array.isArray(settings) || JSON.stringify(settings).length > MAX_LOGO_SETTINGS_CHARS) {
+    return c.json({ error: "Invalid logo settings" }, 400);
+  }
+  const name = (typeof body.name === "string" ? body.name : "").trim().slice(0, 80) || "Untitled logo";
+  let thumbnail: string | null = null;
+  if (typeof body.thumbnail === "string" && body.thumbnail.startsWith("data:image/png;base64,") && body.thumbnail.length < MAX_THUMB_CHARS) {
+    thumbnail = body.thumbnail;
+  }
+  const [row] = await db
+    .insert(logos)
+    .values({ name, settings: settings as Record<string, unknown>, thumbnail, createdBy: admin.id, createdByEmail: admin.email })
+    .returning({ id: logos.id });
+  return c.json(row, 201);
+});
+
+adminApp.delete("/logos/:id", async (c) => {
+  const id = c.req.param("id");
+  if (!UUID.test(id)) return c.json({ error: "Not found" }, 404);
+  await db.delete(logos).where(eq(logos.id, id));
+  return c.json({ ok: true });
+});
+
+app.route("/admin", adminApp);
 
 app.notFound((c) => c.json({ error: "Not found" }, 404));
 app.onError((err, c) => {

@@ -3,8 +3,12 @@ import { api, getStudioKey, setStudioKey, type ArtworkSummary } from "../lib/api
 import { PRESETS } from "../lib/presets";
 import NewCanvasDialog from "./NewCanvasDialog";
 import Credits from "./Credits";
+import { getAdmin } from "../lib/admin";
 
-export default function Gallery({ onOpen }: { onOpen: (id: string) => void }) {
+export default function Gallery({ onOpen, onOpenLogoStudio }: { onOpen: (id: string) => void; onOpenLogoStudio: () => void }) {
+  // The logo studio entry point only appears for logged-in admins.
+  const [admin, setAdmin] = useState(false);
+  useEffect(() => { getAdmin().then((u) => setAdmin(Boolean(u))); }, []);
   const [items, setItems] = useState<ArtworkSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showNew, setShowNew] = useState(false);
@@ -45,6 +49,7 @@ export default function Gallery({ onOpen }: { onOpen: (id: string) => void }) {
         <div className="hero-actions">
           <button className="btn primary big" onClick={() => setShowNew(true)}>+ New canvas</button>
           <a className="btn ghost" href="#how">How it all goes down</a>
+          {admin && <button className="btn ghost" onClick={onOpenLogoStudio}>✦ Logo studio</button>}
         </div>
       </header>
 
